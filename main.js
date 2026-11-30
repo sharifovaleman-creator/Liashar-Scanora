@@ -261,91 +261,67 @@ let barcodeCount = 0;
 
 scanButton.addEventListener("click", startCamera);
 
-async function checkCameras() {
-    let stream;
 
-    try {
-        stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false
-        });
-
-        const devices = await navigator.mediaDevices.enumerateDevices();
-
-        return devices.filter(device =>
-            device.kind === "videoinput"
-        );
-
-    } catch (error) {
-        cameraMessage.textContent = "კამერის შეცდომა: " + error.message;
-        return [];
-
-    } finally {
-        if (stream) {
-            stream.getTracks().forEach(track => track.stop());
-        }
-    }
-}
 
 async function startCamera() {
+    
     cameraModal.classList.add("show");
     cameraMessage.textContent = "კამერა მზადდება...";
-
+    
     barcodeDetected = false;
     lastBarcode = "";
     barcodeCount = 0;
-
+    
     if (scannerRunning) {
         stopCamera();
     }
-
-    const cameras = await checkCameras();
-
-    if (!cameras.length) {
-        cameraMessage.textContent = "კამერა ვერ მოიძებნა!";
+    
+    // HTTPS yoxlanışı
+    if (!window.isSecureContext) {
+        cameraMessage.textContent =
+            "კამერისთვის საჭიროა უსაფრთხო HTTPS კავშირი!";
         return;
     }
-
-    // Əvvəl Camera 0 axtarılır, tapılmasa ilk kamera seçilir
-    const selectedCamera =
-        cameras.find(camera =>
-            camera.label.toLowerCase().includes("camera 0")
-        ) || cameras[0];
-
+    
+    // Kamera dəstəyi yoxlanışı
+    if (!navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+        
+        cameraMessage.textContent =
+            "კამერა ამ ბრაუზერში მიუწვდომელია!";
+        return;
+    }
+    
     if (typeof Quagga === "undefined") {
-        cameraMessage.textContent = "სკანერი ვერ ჩაიტვირთა!";
+        cameraMessage.textContent =
+            "სკანერი ვერ ჩაიტვირთა!";
         return;
     }
-
+    
+    Quagga.offDetected(handleBarcode);
+    
     Quagga.init({
+        
         inputStream: {
             name: "Scanora Camera",
             type: "LiveStream",
+            
             target: document.querySelector("#scanner-container"),
-
+            
             constraints: {
-                deviceId: {
-                    exact: selectedCamera.deviceId
-                },
+                facingMode: "environment",
                 width: { ideal: 1280 },
                 height: { ideal: 720 }
-            },
-
-            area: {
-                top: "15%",
-                right: "5%",
-                left: "5%",
-                bottom: "15%"
             }
         },
-
+        
         locator: {
             patchSize: "medium",
             halfSample: false
         },
-
+        
         frequency: 10,
-
+        
         decoder: {
             readers: [
                 "ean_reader",
@@ -356,46 +332,29 @@ async function startCamera() {
             ],
             multiple: false
         },
-
+        
         locate: true
-
+        
     }, function(error) {
+        
         if (error) {
-            console.error("Quagga error:", error);
-            cameraMessage.textContent = "კამერა ვერ გაიხსნა!";
+            console.error("Camera error:", error);
+            
+            cameraMessage.textContent =
+                "კამერა ვერ გაიხსნა! შეამოწმეთ ნებართვა.";
+            
             return;
         }
-
+        
         Quagga.onDetected(handleBarcode);
+        
         Quagga.start();
-
-        setTimeout(async () => {
-            try {
-                const track = Quagga.CameraAccess.getActiveTrack();
-
-                if (!track) return;
-
-                const capabilities = track.getCapabilities();
-
-                if (
-                    capabilities.focusMode &&
-                    capabilities.focusMode.includes("continuous")
-                ) {
-                    await track.applyConstraints({
-                        advanced: [
-                            { focusMode: "continuous" }
-                        ]
-                    });
-
-                    console.log("Auto focus aktivdir!");
-                }
-            } catch (error) {
-                console.log("Focus error:", error);
-            }
-        }, 1000);
-
+        
         scannerRunning = true;
-        cameraMessage.textContent = "შტრიხკოდის მოლოდინში...";
+        
+        cameraMessage.textContent =
+            "შტრიხკოდის მოლოდინში...";
+        
     });
 }
 
@@ -1094,9 +1053,19 @@ function renderProducts() {
             barcode.includes(searchText);
     });
 
-    // Məhsulları qruplaşdır
-    const activeGroups = groupProducts(searchedActive);
-    const archivedGroups = groupProducts(searchedArchived);
+   // Vaxtı keçmiş və normal tarixləri ayır
+const expiredDates = searchedActive.filter(product =>
+    getExpiryInfo(product.date).className === "status-red"
+);
+
+const normalDates = searchedActive.filter(product =>
+    getExpiryInfo(product.date).className !== "status-red"
+);
+
+// Hər bölməni ayrıca qruplaşdır
+const activeGroups = groupProducts(normalDates);
+const expiredGroups = groupProducts(expiredDates);
+const archivedGroups = groupProducts(searchedArchived);
 
     // Rəng filtrinə görə məhsulları seç
     let filteredGroups = activeGroups.filter(group => {
@@ -1109,10 +1078,7 @@ function renderProducts() {
         return status === "status-" + activeFilter;
     });
 
-    // Vaxtı keçmiş məhsullar
-    const expiredGroups = activeGroups.filter(group =>
-        group.expiry.className === "status-red"
-    );
+   
 
     filteredGroups = sortProductItems(filteredGroups);
 
