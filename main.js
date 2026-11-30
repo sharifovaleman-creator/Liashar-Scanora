@@ -288,9 +288,13 @@ async function getAvailableCameras() {
         const devices =
             await navigator.mediaDevices.enumerateDevices();
 
-        const cameras = devices.filter(device =>
-            device.kind === "videoinput"
-        );
+        const cameras = devices.filter(d => d.kind === "videoinput");
+
+console.table(cameras.map((c, i) => ({
+    index: i,
+    label: c.label,
+    deviceId: c.deviceId
+})));
 
         // Ön kameraları ayır
         const rearCameras = cameras.filter(camera =>
