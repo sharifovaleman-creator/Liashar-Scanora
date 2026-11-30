@@ -252,7 +252,7 @@ function saveDatabase() {
 
 
 // =====================================
-// SCANORA SMART CAMERA v1.0
+// SCANORA ZXING SMART CAMERA v2.0
 // =====================================
 
 let scannerRunning = false;
@@ -260,12 +260,12 @@ let barcodeDetected = false;
 let lastBarcode = "";
 let barcodeCount = 0;
 
-let cameraCandidates = [];
-let cameraIndex = 0;
 let cameraSession = 0;
-let cameraSwitchTimer = null;
+let cameraControls = null;
+let activeVideo = null;
 
-const CAMERA_TEST_TIME = 7000;
+let cameraCandidates = [];
+let selectedCamera = null;
 
 scanButton.addEventListener("click", startCamera);
 
@@ -274,58 +274,27 @@ scanButton.addEventListener("click", startCamera);
 // =====================================
 
 async function getAvailableCameras() {
-
     let stream;
 
     try {
-        // Kamera icazəsi al
         stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
+            video: { facingMode: "environment" },
             audio: false
         });
 
-        // İcazədən sonra kameraları siyahıya al
-        const devices =
-            await navigator.mediaDevices.enumerateDevices();
+        const devices = await navigator.mediaDevices.enumerateDevices();
 
         const cameras = devices.filter(d => d.kind === "videoinput");
 
-console.table(cameras.map((c, i) => ({
-    index: i,
-    label: c.label,
-    deviceId: c.deviceId
-})));
-
-        // Ön kameraları ayır
         const rearCameras = cameras.filter(camera =>
             !/front|user|facetime|selfie|ön/i.test(camera.label)
         );
 
-        // Arxa kamera adlarına üstünlük ver
-        rearCameras.sort((a, b) => {
+        console.log("Scanora cameras:", cameras);
 
-            const priority = label => {
-                if (/back|rear|environment|arka/i.test(label)) return 1;
-                if (/wide|main/i.test(label)) return 2;
-                if (/ultra|tele|macro/i.test(label)) return 3;
-                return 4;
-            };
-
-            return priority(a.label) - priority(b.label);
-        });
-
-        return rearCameras.length
-            ? rearCameras
-            : cameras;
-
-    } catch (error) {
-
-        console.error("Camera permission error:", error);
-        throw error;
+        return rearCameras.length ? rearCameras : cameras;
 
     } finally {
-
-        // İcazə üçün açılmış müvəqqəti kameranı bağla
         if (stream) {
             stream.getTracks().forEach(track => track.stop());
         }
@@ -333,7 +302,7 @@ console.table(cameras.map((c, i) => ({
 }
 
 // =====================================
-// START SMART CAMERA
+// START CAMERA
 // =====================================
 
 async function startCamera() {
@@ -343,271 +312,189 @@ async function startCamera() {
     const session = cameraSession;
 
     cameraModal.classList.add("show");
-    cameraMessage.textContent = "კამერები მოწმდება...";
+
+    cameraMessage.textContent = "კამერა იტვირთება...";
 
     barcodeDetected = false;
     lastBarcode = "";
     barcodeCount = 0;
-    cameraIndex = 0;
 
     const container = document.querySelector("#scanner-container");
     container.innerHTML = "";
 
     if (!window.isSecureContext) {
-        cameraMessage.textContent =
-            "კამერისთვის საჭიროა HTTPS კავშირი!";
+        cameraMessage.textContent = "კამერისთვის საჭიროა HTTPS!";
         return;
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
-        cameraMessage.textContent =
-            "კამერა მიუწვდომელია ამ ბრაუზერში!";
+        cameraMessage.textContent = "კამერა მიუწვდომელია!";
         return;
     }
 
-    if (typeof Quagga === "undefined") {
-        cameraMessage.textContent =
-            "სკანერი ვერ ჩაიტვირთა!";
+    const ZXingLib = window.ZXingBrowser || window.ZXing;
+
+    if (!ZXingLib || !ZXingLib.BrowserMultiFormatReader) {
+        cameraMessage.textContent = "ZXing ბიბლიოთეკა ვერ ჩაიტვირთა!";
+        console.error("ZXing library not found");
         return;
     }
 
     try {
-
         cameraCandidates = await getAvailableCameras();
 
         if (session !== cameraSession) return;
 
-        // Kamera siyahısı boşdursa arxa kamera rejimi
         if (!cameraCandidates.length) {
-            cameraCandidates = [{
-                deviceId: null,
-                label: "Arxa kamera"
-            }];
+            cameraMessage.textContent = "უკანა კამერა ვერ მოიძებნა!";
+            return;
         }
 
-        cameraMessage.textContent =
-            `${cameraCandidates.length} კამერა მოიძებნა.`;
+        // İkinci arxa kameraya üstünlük ver
+        selectedCamera = cameraCandidates.length > 1
+            ? cameraCandidates[1]
+            : cameraCandidates[0];
 
-        // İlk kameranı sına
-        startCameraAttempt(session);
+        console.log("Selected camera:", selectedCamera);
+
+        cameraMessage.textContent =
+            "კამერა მზადდება...";
+
+        startZXingCamera(session);
 
     } catch (error) {
-
-        console.error("Smart Camera error:", error);
+        console.error("Camera error:", error);
 
         cameraMessage.textContent =
             "კამერის ნებართვა შეამოწმეთ!";
-
     }
 }
 
 // =====================================
-// TRY CAMERA
+// ZXING SCANNER
 // =====================================
 
-function startCameraAttempt(session) {
+async function startZXingCamera(session) {
 
-    if (session !== cameraSession || barcodeDetected) return;
-
-    clearTimeout(cameraSwitchTimer);
-
-    const camera = cameraCandidates[cameraIndex];
+    if (session !== cameraSession) return;
 
     const container = document.querySelector("#scanner-container");
 
     container.innerHTML = "";
 
-    scannerRunning = false;
+    const video = document.createElement("video");
 
-    lastBarcode = "";
-    barcodeCount = 0;
+    video.setAttribute("autoplay", "");
+    video.setAttribute("muted", "");
+    video.setAttribute("playsinline", "");
 
-    cameraMessage.textContent =
-        `კამერა ${cameraIndex + 1}/${cameraCandidates.length} მოწმდება...`;
+    video.style.width = "100%";
+    video.style.height = "auto";
+    video.style.display = "block";
+    video.style.objectFit = "cover";
 
-    Quagga.offDetected(handleBarcode);
+    container.appendChild(video);
 
-    const constraints = camera.deviceId
-        ? {
-            deviceId: { exact: camera.deviceId },
-            width: { ideal: 1280 },
-            height: { ideal: 720 }
-        }
-        : {
-            facingMode: "environment",
-            width: { ideal: 1280 },
-            height: { ideal: 720 }
-        };
+    activeVideo = video;
 
-    Quagga.init({
+    const ZXingLib = window.ZXingBrowser || window.ZXing;
 
-        inputStream: {
-            name: "Scanora Smart Camera",
-            type: "LiveStream",
-            target: container,
+    const reader = new ZXingLib.BrowserMultiFormatReader();
 
-            constraints: constraints
-        },
+    try {
 
-        locator: {
-            patchSize: "medium",
-            halfSample: false
-        },
+        const controls = await reader.decodeFromVideoDevice(
+            selectedCamera.deviceId,
+            video,
 
-        frequency: 10,
-
-        decoder: {
-            readers: [
-                "ean_reader",
-                "ean_8_reader",
-                "code_128_reader",
-                "upc_reader",
-                "upc_e_reader"
-            ],
-            multiple: false
-        },
-
-        locate: true
-
-    }, function(error) {
-
-        if (session !== cameraSession) return;
-
-        if (error) {
-
-            console.error(
-                "Camera failed:",
-                camera.label,
-                error
-            );
-
-            try {
-                Quagga.stop();
-            } catch (e) {}
-
-            tryNextCamera(session);
-            return;
-        }
-
-        Quagga.onDetected(handleBarcode);
-
-        Quagga.start();
-
-        scannerRunning = true;
-
-        cameraMessage.textContent =
-            `შტრიხკოდის მოლოდინში... (${cameraIndex + 1}/${cameraCandidates.length})`;
-
-        // Bir neçə kamera varsa, növbəti kameranı sına
-        if (cameraCandidates.length > 1) {
-
-            cameraSwitchTimer = setTimeout(() => {
+            (result, error) => {
 
                 if (session !== cameraSession || barcodeDetected) return;
 
-                stopCurrentCamera();
+                if (result) {
 
-                cameraIndex =
-                    (cameraIndex + 1) % cameraCandidates.length;
+                    const barcode = result.getText();
 
-                startCameraAttempt(session);
+                    if (!barcode) return;
 
-            }, CAMERA_TEST_TIME);
+                    if (barcode === lastBarcode) {
+                        barcodeCount++;
+                    } else {
+                        lastBarcode = barcode;
+                        barcodeCount = 1;
+                    }
+
+                    cameraMessage.textContent =
+                        "შტრიხკოდი მოწმდება: " + barcode;
+
+                    if (barcodeCount >= 2) {
+
+                        barcodeDetected = true;
+
+                        stopCamera();
+
+                        cameraModal.classList.remove("show");
+
+                        searchProduct(barcode);
+                    }
+                }
+            }
+        );
+
+        if (session !== cameraSession) {
+            controls.stop();
+            return;
         }
-    });
-}
 
-// =====================================
-// TRY NEXT CAMERA
-// =====================================
+        cameraControls = controls;
+        scannerRunning = true;
 
-function tryNextCamera(session) {
-
-    if (session !== cameraSession) return;
-
-    stopCurrentCamera();
-
-    cameraIndex++;
-
-    if (cameraIndex >= cameraCandidates.length) {
         cameraMessage.textContent =
-            "კამერები ვერ გაიხსნა. შეამოწმეთ ნებართვა.";
-        return;
-    }
+            "შტრიხკოდის მოლოდინში...";
 
-    startCameraAttempt(session);
-}
+    } catch (error) {
 
-// =====================================
-// STOP CURRENT CAMERA
-// =====================================
+        console.error("ZXing camera error:", error);
 
-function stopCurrentCamera() {
-
-    clearTimeout(cameraSwitchTimer);
-
-    Quagga.offDetected(handleBarcode);
-
-    if (scannerRunning) {
-        try {
-            Quagga.stop();
-        } catch (error) {
-            console.log("Camera stop:", error);
+        if (session === cameraSession) {
+            cameraMessage.textContent =
+                "კამერა ვერ ჩაირთო. სცადეთ ხელახლა.";
         }
     }
-
-    scannerRunning = false;
 }
 
 // =====================================
-// STOP ALL CAMERA OPERATIONS
+// STOP CAMERA
 // =====================================
 
 function stopCamera() {
 
     cameraSession++;
 
-    stopCurrentCamera();
+    if (cameraControls) {
+        try {
+            cameraControls.stop();
+        } catch (error) {
+            console.log("Camera stop:", error);
+        }
 
+        cameraControls = null;
+    }
+
+    if (activeVideo && activeVideo.srcObject) {
+        activeVideo.srcObject.getTracks().forEach(track => {
+            track.stop();
+        });
+
+        activeVideo.srcObject = null;
+    }
+
+    activeVideo = null;
+
+    scannerRunning = false;
     barcodeDetected = false;
     lastBarcode = "";
     barcodeCount = 0;
-}
-
-// =====================================
-// BARCODE DETECTION
-// =====================================
-
-function handleBarcode(result) {
-
-    if (barcodeDetected) return;
-
-    if (!result || !result.codeResult) return;
-
-    const barcode = result.codeResult.code;
-
-    if (!barcode) return;
-
-    if (barcode === lastBarcode) {
-        barcodeCount++;
-    } else {
-        lastBarcode = barcode;
-        barcodeCount = 1;
-    }
-
-    cameraMessage.textContent =
-        "შტრიხკოდი მოწმდება: " + barcode;
-
-    // Eyni barkod iki dəfə oxunmalıdır
-    if (barcodeCount < 2) return;
-
-    barcodeDetected = true;
-
-    stopCamera();
-
-    cameraModal.classList.remove("show");
-
-    searchProduct(barcode);
 }
 
 // =====================================
@@ -621,6 +508,10 @@ closeCamera.addEventListener("click", () => {
     cameraModal.classList.remove("show");
 
 });
+
+// =====================================
+// MANUAL BARCODE
+// =====================================
 
 manualBarcodeButton.addEventListener("click", () => {
 
