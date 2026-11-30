@@ -250,8 +250,9 @@ function saveDatabase() {
     renderProducts();
 }
 
+
 // =====================================
-// QUAGGA2 BARCODE SCANNER
+// SCANORA SMART CAMERA v1.0
 // =====================================
 
 let scannerRunning = false;
@@ -259,69 +260,198 @@ let barcodeDetected = false;
 let lastBarcode = "";
 let barcodeCount = 0;
 
+let cameraCandidates = [];
+let cameraIndex = 0;
+let cameraSession = 0;
+let cameraSwitchTimer = null;
+
+const CAMERA_TEST_TIME = 7000;
+
 scanButton.addEventListener("click", startCamera);
 
+// =====================================
+// FIND AVAILABLE CAMERAS
+// =====================================
 
+async function getAvailableCameras() {
+
+    let stream;
+
+    try {
+        // Kamera icazəsi al
+        stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false
+        });
+
+        // İcazədən sonra kameraları siyahıya al
+        const devices =
+            await navigator.mediaDevices.enumerateDevices();
+
+        const cameras = devices.filter(device =>
+            device.kind === "videoinput"
+        );
+
+        // Ön kameraları ayır
+        const rearCameras = cameras.filter(camera =>
+            !/front|user|facetime|selfie|ön/i.test(camera.label)
+        );
+
+        // Arxa kamera adlarına üstünlük ver
+        rearCameras.sort((a, b) => {
+
+            const priority = label => {
+                if (/back|rear|environment|arka/i.test(label)) return 1;
+                if (/wide|main/i.test(label)) return 2;
+                if (/ultra|tele|macro/i.test(label)) return 3;
+                return 4;
+            };
+
+            return priority(a.label) - priority(b.label);
+        });
+
+        return rearCameras.length
+            ? rearCameras
+            : cameras;
+
+    } catch (error) {
+
+        console.error("Camera permission error:", error);
+        throw error;
+
+    } finally {
+
+        // İcazə üçün açılmış müvəqqəti kameranı bağla
+        if (stream) {
+            stream.getTracks().forEach(track => track.stop());
+        }
+    }
+}
+
+// =====================================
+// START SMART CAMERA
+// =====================================
 
 async function startCamera() {
-    
+
+    stopCamera();
+
+    const session = cameraSession;
+
     cameraModal.classList.add("show");
-    cameraMessage.textContent = "კამერა მზადდება...";
-    
+    cameraMessage.textContent = "კამერები მოწმდება...";
+
     barcodeDetected = false;
     lastBarcode = "";
     barcodeCount = 0;
-    
-    if (scannerRunning) {
-        stopCamera();
-    }
-    
-    // HTTPS yoxlanışı
+    cameraIndex = 0;
+
+    const container = document.querySelector("#scanner-container");
+    container.innerHTML = "";
+
     if (!window.isSecureContext) {
         cameraMessage.textContent =
-            "კამერისთვის საჭიროა უსაფრთხო HTTPS კავშირი!";
+            "კამერისთვის საჭიროა HTTPS კავშირი!";
         return;
     }
-    
-    // Kamera dəstəyi yoxlanışı
-    if (!navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia) {
-        
+
+    if (!navigator.mediaDevices?.getUserMedia) {
         cameraMessage.textContent =
-            "კამერა ამ ბრაუზერში მიუწვდომელია!";
+            "კამერა მიუწვდომელია ამ ბრაუზერში!";
         return;
     }
-    
+
     if (typeof Quagga === "undefined") {
         cameraMessage.textContent =
             "სკანერი ვერ ჩაიტვირთა!";
         return;
     }
-    
+
+    try {
+
+        cameraCandidates = await getAvailableCameras();
+
+        if (session !== cameraSession) return;
+
+        // Kamera siyahısı boşdursa arxa kamera rejimi
+        if (!cameraCandidates.length) {
+            cameraCandidates = [{
+                deviceId: null,
+                label: "Arxa kamera"
+            }];
+        }
+
+        cameraMessage.textContent =
+            `${cameraCandidates.length} კამერა მოიძებნა.`;
+
+        // İlk kameranı sına
+        startCameraAttempt(session);
+
+    } catch (error) {
+
+        console.error("Smart Camera error:", error);
+
+        cameraMessage.textContent =
+            "კამერის ნებართვა შეამოწმეთ!";
+
+    }
+}
+
+// =====================================
+// TRY CAMERA
+// =====================================
+
+function startCameraAttempt(session) {
+
+    if (session !== cameraSession || barcodeDetected) return;
+
+    clearTimeout(cameraSwitchTimer);
+
+    const camera = cameraCandidates[cameraIndex];
+
+    const container = document.querySelector("#scanner-container");
+
+    container.innerHTML = "";
+
+    scannerRunning = false;
+
+    lastBarcode = "";
+    barcodeCount = 0;
+
+    cameraMessage.textContent =
+        `კამერა ${cameraIndex + 1}/${cameraCandidates.length} მოწმდება...`;
+
     Quagga.offDetected(handleBarcode);
-    
+
+    const constraints = camera.deviceId
+        ? {
+            deviceId: { exact: camera.deviceId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+        }
+        : {
+            facingMode: "environment",
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+        };
+
     Quagga.init({
-        
+
         inputStream: {
-            name: "Scanora Camera",
+            name: "Scanora Smart Camera",
             type: "LiveStream",
-            
-            target: document.querySelector("#scanner-container"),
-            
-            constraints: {
-                facingMode: "environment",
-                width: { ideal: 1280 },
-                height: { ideal: 720 }
-            }
+            target: container,
+
+            constraints: constraints
         },
-        
+
         locator: {
             patchSize: "medium",
             halfSample: false
         },
-        
+
         frequency: 10,
-        
+
         decoder: {
             readers: [
                 "ean_reader",
@@ -332,34 +462,122 @@ async function startCamera() {
             ],
             multiple: false
         },
-        
+
         locate: true
-        
+
     }, function(error) {
-        
+
+        if (session !== cameraSession) return;
+
         if (error) {
-            console.error("Camera error:", error);
-            
-            cameraMessage.textContent =
-                "კამერა ვერ გაიხსნა! შეამოწმეთ ნებართვა.";
-            
+
+            console.error(
+                "Camera failed:",
+                camera.label,
+                error
+            );
+
+            try {
+                Quagga.stop();
+            } catch (e) {}
+
+            tryNextCamera(session);
             return;
         }
-        
+
         Quagga.onDetected(handleBarcode);
-        
+
         Quagga.start();
-        
+
         scannerRunning = true;
-        
+
         cameraMessage.textContent =
-            "შტრიხკოდის მოლოდინში...";
-        
+            `შტრიხკოდის მოლოდინში... (${cameraIndex + 1}/${cameraCandidates.length})`;
+
+        // Bir neçə kamera varsa, növbəti kameranı sına
+        if (cameraCandidates.length > 1) {
+
+            cameraSwitchTimer = setTimeout(() => {
+
+                if (session !== cameraSession || barcodeDetected) return;
+
+                stopCurrentCamera();
+
+                cameraIndex =
+                    (cameraIndex + 1) % cameraCandidates.length;
+
+                startCameraAttempt(session);
+
+            }, CAMERA_TEST_TIME);
+        }
     });
 }
 
+// =====================================
+// TRY NEXT CAMERA
+// =====================================
+
+function tryNextCamera(session) {
+
+    if (session !== cameraSession) return;
+
+    stopCurrentCamera();
+
+    cameraIndex++;
+
+    if (cameraIndex >= cameraCandidates.length) {
+        cameraMessage.textContent =
+            "კამერები ვერ გაიხსნა. შეამოწმეთ ნებართვა.";
+        return;
+    }
+
+    startCameraAttempt(session);
+}
+
+// =====================================
+// STOP CURRENT CAMERA
+// =====================================
+
+function stopCurrentCamera() {
+
+    clearTimeout(cameraSwitchTimer);
+
+    Quagga.offDetected(handleBarcode);
+
+    if (scannerRunning) {
+        try {
+            Quagga.stop();
+        } catch (error) {
+            console.log("Camera stop:", error);
+        }
+    }
+
+    scannerRunning = false;
+}
+
+// =====================================
+// STOP ALL CAMERA OPERATIONS
+// =====================================
+
+function stopCamera() {
+
+    cameraSession++;
+
+    stopCurrentCamera();
+
+    barcodeDetected = false;
+    lastBarcode = "";
+    barcodeCount = 0;
+}
+
+// =====================================
+// BARCODE DETECTION
+// =====================================
+
 function handleBarcode(result) {
+
     if (barcodeDetected) return;
+
     if (!result || !result.codeResult) return;
 
     const barcode = result.codeResult.code;
@@ -373,39 +591,41 @@ function handleBarcode(result) {
         barcodeCount = 1;
     }
 
-    cameraMessage.textContent = "შტრიხკოდი მოწმდება: " + barcode;
+    cameraMessage.textContent =
+        "შტრიხკოდი მოწმდება: " + barcode;
 
+    // Eyni barkod iki dəfə oxunmalıdır
     if (barcodeCount < 2) return;
 
     barcodeDetected = true;
 
     stopCamera();
+
     cameraModal.classList.remove("show");
 
     searchProduct(barcode);
 }
 
-function stopCamera() {
-    if (typeof Quagga !== "undefined") {
-        Quagga.offDetected(handleBarcode);
-
-        if (scannerRunning) {
-            Quagga.stop();
-        }
-    }
-
-    scannerRunning = false;
-}
+// =====================================
+// CLOSE CAMERA
+// =====================================
 
 closeCamera.addEventListener("click", () => {
+
     stopCamera();
+
     cameraModal.classList.remove("show");
+
 });
 
 manualBarcodeButton.addEventListener("click", () => {
+
     stopCamera();
+
     cameraModal.classList.remove("show");
+
     openProductForm("");
+
 });
 
 // =====================================
